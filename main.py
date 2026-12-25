@@ -18,6 +18,8 @@ from discord.ext import commands, tasks
 import aiohttp
 from aiohttp import web
 
+from panels import get_passphrase, init_panel_table, save_passphrase
+
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 CLIENT_ID = os.getenv("CLIENT_ID")
 API_PORT = int(os.getenv("API_PORT", 8087))
@@ -42,6 +44,7 @@ def init_db():
         conn.commit()
 
 init_db()
+init_panel_table(DB_PATH)
 
 def get_guild_log_channel_id(guild_id: int) -> int | None:
     try:
@@ -510,7 +513,13 @@ async def on_button_click(interaction: discord.Interaction):
             return await interaction.response.send_modal(MathModal(role_id, remove_role_id, blacklist_role_id, ans, f"{n1} + {n2}"))
 
         if auth_type == "pass":
-            passphrase = ":".join(parts[5:]) if len(parts) > 5 else ""
+            # 旧形式は custom_id に合言葉が入っているため受け付けない
+            passphrase = get_passphrase(DB_PATH, interaction.message.id) if len(parts) == 5 else None
+            if not passphrase:
+                return await interaction.response.send_message(
+                    "このパネルは現在使用できません。サーバー管理者にパネルの再設置を依頼してください。",
+                    ephemeral=True
+                )
             return await interaction.response.send_modal(PassphraseModal(role_id, remove_role_id, blacklist_role_id, passphrase))
 
         if auth_type == "terms":
@@ -762,7 +771,7 @@ class SetupView(discord.ui.View):
 
         prefix = f"auth_btn:{role_id_str}:{remove_role_id_str}:{blacklist_role_id_str}"
         if self.auth_type == "passphrase":
-            custom_id = f"{prefix}:pass:{self.extra_text}"
+            custom_id = f"{prefix}:pass"
         elif self.auth_type == "terms":
             custom_id = f"{prefix}:terms"
         else:
@@ -786,7 +795,7 @@ class SetupView(discord.ui.View):
         panel_view.add_item(button)
 
         try:
-            await channel.send(embed=panel_embed, view=panel_view)
+            panel_message = await channel.send(embed=panel_embed, view=panel_view)
         except discord.errors.Forbidden:
             return await interaction.response.send_message(
                 f"{channel.mention} へのメッセージ送信権限（メッセージを送信・埋め込みリンク）が不足しています。チャンネルの権限設定を確認してください。",
@@ -797,6 +806,17 @@ class SetupView(discord.ui.View):
                 f"パネル設置中にエラーが発生しました: {e}",
                 ephemeral=True
             )
+
+        if self.auth_type == "passphrase":
+            try:
+                save_passphrase(DB_PATH, panel_message.id, self.extra_text)
+            except sqlite3.Error as e:
+                print(f"合言葉の保存エラー: {e}")
+                await panel_message.delete()
+                return await interaction.response.send_message(
+                    "合言葉を保存できなかったため、パネルを設置しませんでした。",
+                    ephemeral=True
+                )
 
         done_embed = discord.Embed(
             title="設置完了",
