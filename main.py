@@ -530,54 +530,103 @@ async def on_button_click(interaction: discord.Interaction):
 
 # === 認証パネル設定UIコンポーネント (エフェメラルEmbed設定画面) ===
 
+class _ColorPickerType:
+    """discord.py 2.7.1 の ComponentType に type 28 が無いため、.value だけ持つ代替。"""
+    value = 28
+
+class ColorPicker(discord.ui.Item):
+    """Components V2 Color Picker (type 28)。モーダル専用で Label 内に置く。
+
+    discord.py が未対応のため自前 Item として実装する（試作検証済み方式）。
+    送信値は RGB 整数 (0x000000-0xFFFFFF)、未選択時は None。
+    """
+    def __init__(self, *, custom_id: str, required: bool = False, default: int | None = None):
+        super().__init__()
+        if not 1 <= len(custom_id) <= 100:
+            raise ValueError("custom_id は 1-100 文字")
+        if default is not None and not 0 <= default <= 0xFFFFFF:
+            raise ValueError("default は 0x000000-0xFFFFFF")
+        self.custom_id = custom_id
+        self.required = required
+        self.default = default
+        self.value = default
+        self._provided_custom_id = True
+
+    @property
+    def type(self):
+        return _ColorPickerType()
+
+    def is_dispatchable(self) -> bool:
+        return False
+
+    def _handle_submit(self, interaction, data, resolved):
+        value = data.get("value")
+        # bool は int のサブクラスなので除外。範囲外・不正値は未選択扱い。
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFFFFFF:
+            self.value = None
+        else:
+            self.value = value
+
+    def to_component_dict(self) -> dict:
+        payload = {"type": 28, "custom_id": self.custom_id, "required": self.required}
+        if self.default is not None:
+            payload["default"] = self.default
+        return payload
+
 class SetupDetailModal(discord.ui.Modal, title="認証パネル 詳細設定"):
     def __init__(self, setup_view: "SetupView"):
         super().__init__()
         self.setup_view = setup_view
 
         self.title_input = discord.ui.TextInput(
-            label="パネルのタイトル",
             default=setup_view.panel_title,
             max_length=100,
             required=True
         )
         self.desc_input = discord.ui.TextInput(
-            label="パネルの説明文",
             style=discord.TextStyle.paragraph,
             default=setup_view.panel_desc,
             max_length=1000,
             required=True
         )
         self.btn_label_input = discord.ui.TextInput(
-            label="ボタンのテキスト",
             default=setup_view.button_label,
             max_length=50,
             required=True
         )
-        self.color_input = discord.ui.TextInput(
-            label="Embedカラー (例: #5865F2, green, blue)",
-            default=setup_view.panel_color or "",
-            max_length=20,
-            required=False
+        # 既存の panel_color（"#5865F2" や "green" 等の文字列）を初期色に変換する。
+        # 未設定時は従来のデフォルト色（緑）を初期選択にする。
+        self.color_input = ColorPicker(
+            custom_id="panel_embed_color",
+            required=False,
+            default=setup_view.parse_embed_color().value
         )
         self.extra_input = discord.ui.TextInput(
-            label="合言葉 / 規約文 (方式に合わせて使用)",
             default=setup_view.extra_text,
             max_length=500,
             required=False
         )
 
-        self.add_item(self.title_input)
-        self.add_item(self.desc_input)
-        self.add_item(self.btn_label_input)
-        self.add_item(self.color_input)
-        self.add_item(self.extra_input)
+        self.add_item(discord.ui.Label(text="パネルのタイトル", component=self.title_input))
+        self.add_item(discord.ui.Label(text="パネルの説明文", component=self.desc_input))
+        self.add_item(discord.ui.Label(text="ボタンのテキスト", component=self.btn_label_input))
+        self.add_item(discord.ui.Label(
+            text="Embedカラー",
+            description="パネルEmbedの色。未選択の場合はデフォルトの緑になります",
+            component=self.color_input
+        ))
+        self.add_item(discord.ui.Label(text="合言葉 / 規約文 (方式に合わせて使用)", component=self.extra_input))
 
     async def on_submit(self, interaction: discord.Interaction):
         self.setup_view.panel_title = self.title_input.value.strip() or self.setup_view.panel_title
         self.setup_view.panel_desc = self.desc_input.value.strip() or self.setup_view.panel_desc
         self.setup_view.button_label = self.btn_label_input.value.strip() or self.setup_view.button_label
-        self.setup_view.panel_color = self.color_input.value.strip() or None
+        # 保存形式は従来どおり "#RRGGBB" 文字列（parse_embed_color がそのまま読める）。
+        # 黒 (0) も有効な色なので truthy 判定はしない。未選択 (None) はデフォルト色に戻す。
+        if self.color_input.value is None:
+            self.setup_view.panel_color = None
+        else:
+            self.setup_view.panel_color = f"#{self.color_input.value:06X}"
         if self.extra_input.value.strip():
             self.setup_view.extra_text = self.extra_input.value.strip()
 
@@ -704,6 +753,7 @@ class SetupView(discord.ui.View):
         embed.add_field(name="剥奪ロール", value=remove_val, inline=True)
         embed.add_field(name="制限ロール", value=black_val, inline=True)
         embed.add_field(name="ボタン文字", value=self.button_label, inline=True)
+        embed.add_field(name="Embedカラー", value=self.panel_color or "デフォルト（緑）", inline=True)
         embed.add_field(name="見出し", value=self.panel_title, inline=False)
         preview_desc = (self.panel_desc[:120] + "...") if len(self.panel_desc) > 120 else self.panel_desc
         embed.add_field(name="説明文", value=preview_desc, inline=False)
